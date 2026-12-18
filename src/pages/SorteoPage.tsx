@@ -65,6 +65,102 @@ const formatNumber = (num: number): string => {
   return num.toLocaleString('es-ES');
 };
 
+/**
+ * Normaliza el nombre de usuario para comparaciones de identidad única
+ * (ignora mayúsculas/minúsculas, '@' inicial y espacios repetidos).
+ */
+function normalizeWinnerUsername(username?: string): string {
+  if (!username) return '';
+  return username
+    .trim()
+    .toLowerCase()
+    .replace(/^@+/, '')
+    .replace(/\s+/g, ' ');
+}
+
+/**
+ * Normaliza la cédula/documento para comparaciones de identidad única
+ * (ignora puntos, comas, guiones y espacios).
+ */
+function normalizeWinnerCedula(cedula?: string): string {
+  if (!cedula) return '';
+  return cedula.trim().toLowerCase().replace(/[\s.,-]+/g, '');
+}
+
+/**
+ * Mezcla un arreglo de forma uniforme e imparcial usando el algoritmo Fisher-Yates.
+ */
+function shuffleArray<T>(items: T[]): T[] {
+  const arr = [...items];
+  for (let i = arr.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [arr[i], arr[j]] = [arr[j], arr[i]];
+  }
+  return arr;
+}
+
+/**
+ * Selecciona hasta `maxWinners` ganadores garantizando que NUNCA se repita
+ * el mismo usuario (ni por username ni por cédula).
+ */
+function selectUniqueWinners(candidates: CommentBlock[], maxWinners: number): CommentBlock[] {
+  const safeLimit = Math.max(1, Math.floor(Number(maxWinners) || 1));
+  const shuffledCandidates = shuffleArray(candidates);
+
+  const selected: CommentBlock[] = [];
+  const usedUsernames = new Set<string>();
+  const usedCedulas = new Set<string>();
+
+  for (const candidate of shuffledCandidates) {
+    if (selected.length >= safeLimit) break;
+
+    const normUser = normalizeWinnerUsername(candidate.username);
+    const normCedula = normalizeWinnerCedula(candidate.cedula);
+
+    // Si el participante ya ganó por usuario o por cédula, se omite para no repetirlo
+    if ((normUser && usedUsernames.has(normUser)) || (normCedula && usedCedulas.has(normCedula))) {
+      continue;
+    }
+
+    // Respaldo en caso extremo de registro sin username ni cédula
+    if (!normUser && !normCedula) {
+      const fallbackKey = (candidate.id || candidate.rawBlock || '').trim().toLowerCase();
+      if (fallbackKey && usedUsernames.has(fallbackKey)) continue;
+      if (fallbackKey) usedUsernames.add(fallbackKey);
+    }
+
+    if (normUser) usedUsernames.add(normUser);
+    if (normCedula) usedCedulas.add(normCedula);
+
+    selected.push(candidate);
+  }
+
+  return selected;
+}
+
+/**
+ * Cuenta cuántos participantes únicos reales existen en un listado.
+ */
+function countUniqueParticipants(list: CommentBlock[]): number {
+  const seenUsers = new Set<string>();
+  const seenCedulas = new Set<string>();
+  let count = 0;
+
+  for (const item of list) {
+    const normUser = normalizeWinnerUsername(item.username);
+    const normCedula = normalizeWinnerCedula(item.cedula);
+
+    if ((normUser && seenUsers.has(normUser)) || (normCedula && seenCedulas.has(normCedula))) {
+      continue;
+    }
+    if (normUser) seenUsers.add(normUser);
+    if (normCedula) seenCedulas.add(normCedula);
+    count++;
+  }
+
+  return count;
+}
+
 const SorteoPage = () => {
   const [comments, setComments] = useState<CommentBlock[]>([]);
   const [winners, setWinners] = useState<CommentBlock[]>([]);
@@ -225,26 +321,26 @@ const SorteoPage = () => {
 
   const handleSearch = (query: string, type: string, orden: boolean, maxWinners: number) => {
     setSearchTerm(query);
+    const requestedWinners = Math.max(1, Math.floor(Number(maxWinners) || 1));
     
     if (type !== 'aleatorio' && !query) {
       toast.current?.show({ severity: 'warn', summary: 'Búsqueda vacía', detail: 'Ingresa un criterio de búsqueda.', life: 2500 });
       return;
     }
 
-    let found: CommentBlock[] = [];
+    let matchingPool: CommentBlock[] = [];
     if (type === 'aleatorio') {
-      const shuffled = [...pool].sort(() => 0.5 - Math.random());
-      found = shuffled.slice(0, maxWinners);
+      matchingPool = pool;
     } else if (type === 'numero') {
       if (orden) {
-        found = pool.filter(c =>
+        matchingPool = pool.filter(c =>
           (c.comment && c.comment.replace(/\s/g, '').includes(query)) ||
           (c.cedula && c.cedula.replace(/\s/g, '').includes(query)) ||
           (c.username && c.username.replace(/\s/g, '').includes(query))
         );
       } else {
         const perms = getPermutations(query);
-        found = pool.filter(c =>
+        matchingPool = pool.filter(c =>
           perms.some(perm =>
             (c.comment && c.comment.replace(/\s/g, '').includes(perm)) ||
             (c.cedula && c.cedula.replace(/\s/g, '').includes(perm)) ||
@@ -253,22 +349,32 @@ const SorteoPage = () => {
         );
       }
     } else if (type === 'palabra') {
-      found = pool.filter(c =>
+      matchingPool = pool.filter(c =>
         (c.comment && c.comment.toLowerCase().includes(query.toLowerCase())) ||
         (c.username && c.username.toLowerCase().includes(query.toLowerCase())) ||
         (c.cedula && c.cedula.toLowerCase().includes(query.toLowerCase()))
       );
     } else if (type === 'marcador') {
-      found = pool.filter(c =>
+      matchingPool = pool.filter(c =>
         (c.comment && c.comment.includes(query)) ||
         (c.cedula && c.cedula.includes(query)) ||
         (c.username && c.username.includes(query))
       );
     }
 
-    if (found.length > 0) {
-      setWinners(found.slice(0, maxWinners));
-      localStorage.setItem('ganadores', JSON.stringify(found.slice(0, maxWinners)));
+    const uniqueWinners = selectUniqueWinners(matchingPool, requestedWinners);
+
+    if (uniqueWinners.length > 0) {
+      if (uniqueWinners.length < requestedWinners) {
+        toast.current?.show({
+          severity: 'info',
+          summary: 'Usuarios únicos disponibles',
+          detail: `Solicitaste ${requestedWinners} ganadores, pero solo hay ${uniqueWinners.length} usuario(s) único(s) que cumplen el criterio (sin repetir ganador).`,
+          life: 4000,
+        });
+      }
+      setWinners(uniqueWinners);
+      localStorage.setItem('ganadores', JSON.stringify(uniqueWinners));
       localStorage.setItem('criterioBusqueda', JSON.stringify({
         tipo: type,
         valor: query
@@ -284,11 +390,11 @@ const SorteoPage = () => {
   const handleCountdownComplete = () => {
     setShowCountdown(false);
     navigate('/ganadores');
-    toast.current?.show({ severity: 'success', summary: '¡Ganadores encontrados!', detail: `Se encontraron ${winners.length} comentarios que coinciden.`, life: 2500 });
+    toast.current?.show({ severity: 'success', summary: '¡Ganadores encontrados!', detail: `Se seleccionaron ${winners.length} ganador(es) único(s).`, life: 2500 });
   };
 
   const totalComentarios = pool.length;
-  const usuariosUnicos = new Set(pool.map(c => c.cedula || c.username)).size;
+  const usuariosUnicos = useMemo(() => countUniqueParticipants(pool), [pool]);
 
   const getCommentUniqueKey = (c: CommentBlock) => c.id || `${c.username}||${c.cedula || ''}||${c.comment}`;
 
