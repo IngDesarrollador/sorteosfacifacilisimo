@@ -63,6 +63,41 @@ const formatNumber = (num: number): string => {
   return num.toLocaleString('es-ES');
 };
 
+function normalizeWinnerUsername(username?: string): string {
+  if (!username) return '';
+  return username
+    .trim()
+    .toLowerCase()
+    .replace(/^@+/, '')
+    .replace(/\s+/g, ' ');
+}
+
+function shuffleArray<T>(items: T[]): T[] {
+  const arr = [...items];
+  for (let i = arr.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [arr[i], arr[j]] = [arr[j], arr[i]];
+  }
+  return arr;
+}
+
+function selectUniqueWinners(candidates: CommentBlock[], maxWinners: number): CommentBlock[] {
+  const safeLimit = Math.max(1, Math.floor(Number(maxWinners) || 1));
+  const shuffledCandidates = shuffleArray(candidates);
+  const selected: CommentBlock[] = [];
+  const usedUsernames = new Set<string>();
+
+  for (const candidate of shuffledCandidates) {
+    if (selected.length >= safeLimit) break;
+    const normUser = normalizeWinnerUsername(candidate.username);
+    if (normUser && usedUsernames.has(normUser)) continue;
+    if (normUser) usedUsernames.add(normUser);
+    selected.push(candidate);
+  }
+
+  return selected;
+}
+
 const SorteoPage = () => {
   const [comments, setComments] = useState<CommentBlock[]>([]);
   const [winners, setWinners] = useState<CommentBlock[]>([]);
@@ -218,34 +253,44 @@ const SorteoPage = () => {
 
   const handleSearch = (query: string, type: string, orden: boolean, maxWinners: number) => {
     setSearchTerm(query);
+    const requestedWinners = Math.max(1, Math.floor(Number(maxWinners) || 1));
     
     if (type !== 'aleatorio' && !query) {
       toast.current?.show({ severity: 'warn', summary: 'Búsqueda vacía', detail: 'Ingresa un criterio de búsqueda.', life: 2500 });
       return;
     }
 
-    let found: CommentBlock[] = [];
+    let matchingPool: CommentBlock[] = [];
     if (type === 'aleatorio') {
-      const shuffled = [...pool].sort(() => 0.5 - Math.random());
-      found = shuffled.slice(0, maxWinners);
+      matchingPool = pool;
     } else if (type === 'numero') {
       if (orden) {
-        found = pool.filter(c => c.comment.replace(/\s/g, '').includes(query));
+        matchingPool = pool.filter(c => c.comment.replace(/\s/g, '').includes(query));
       } else {
         const perms = getPermutations(query);
-        found = pool.filter(c =>
+        matchingPool = pool.filter(c =>
           perms.some(perm => c.comment.replace(/\s/g, '').includes(perm))
         );
       }
     } else if (type === 'palabra') {
-      found = pool.filter(c => c.comment.toLowerCase().includes(query.toLowerCase()));
+      matchingPool = pool.filter(c => c.comment.toLowerCase().includes(query.toLowerCase()));
     } else if (type === 'marcador') {
-      found = pool.filter(c => c.comment.includes(query));
+      matchingPool = pool.filter(c => c.comment.includes(query));
     }
 
-    if (found.length > 0) {
-      setWinners(found.slice(0, maxWinners));
-      localStorage.setItem('ganadores', JSON.stringify(found.slice(0, maxWinners)));
+    const uniqueWinners = selectUniqueWinners(matchingPool, requestedWinners);
+
+    if (uniqueWinners.length > 0) {
+      if (uniqueWinners.length < requestedWinners) {
+        toast.current?.show({
+          severity: 'info',
+          summary: 'Usuarios únicos disponibles',
+          detail: `Solicitaste ${requestedWinners} ganadores, pero solo hay ${uniqueWinners.length} usuario(s) único(s) que cumplen el criterio (sin repetir ganador).`,
+          life: 4000,
+        });
+      }
+      setWinners(uniqueWinners);
+      localStorage.setItem('ganadores', JSON.stringify(uniqueWinners));
       localStorage.setItem('criterioBusqueda', JSON.stringify({
         tipo: type,
         valor: query
@@ -261,11 +306,11 @@ const SorteoPage = () => {
   const handleCountdownComplete = () => {
     setShowCountdown(false);
     navigate('/ganadores');
-    toast.current?.show({ severity: 'success', summary: '¡Ganadores encontrados!', detail: `Se encontraron ${winners.length} comentarios que coinciden.`, life: 2500 });
+    toast.current?.show({ severity: 'success', summary: '¡Ganadores encontrados!', detail: `Se seleccionaron ${winners.length} ganador(es) único(s).`, life: 2500 });
   };
 
   const totalComentarios = pool.length;
-  const usuariosUnicos = new Set(pool.map(c => c.username)).size;
+  const usuariosUnicos = new Set(pool.map(c => normalizeWinnerUsername(c.username))).size;
 
   const batchExclude = () => {
     const usernames = selectedMainRef.current;
